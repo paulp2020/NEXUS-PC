@@ -95,12 +95,22 @@ function pauseGame() {
 }
 function resumeGame() {
   if (!active || !active.paused) return;
-  active.paused = false;
-  active.freezeTok = 0; // cancels a freeze that hasn't happened yet
-  if (PAUSE_GAME && active.frozen && active.g.dir) ps(freeze(active.g.dir, false));
-  active.frozen = false;
-  hideLauncher(active.hwnd || '1', true);
+  const g = active;
+  g.paused = false;
+  launcherFront = false; // controller input belongs to the game from this moment
+  g.freezeTok = 0; // cancels a freeze that hasn't happened yet
+  const wasFrozen = g.frozen && PAUSE_GAME && g.g.dir;
+  g.frozen = false;
   win.webContents.send('game:resumed');
+  (async () => {
+    // Unfreeze FIRST and wait for it: a still-frozen game window can't take focus, which is why the hand-back sometimes failed.
+    if (wasFrozen) await new Promise(r => ps(freeze(g.g.dir, false), r));
+    if (active !== g || g.paused) return;
+    const h = g.g.dir && await gameWindow(g.g.dir); // the game's window may have changed while paused
+    if (h) g.hwnd = h;
+    const handBack = () => { if (active === g && !g.paused) hideLauncher(g.hwnd || '1', true); };
+    handBack(); setTimeout(handBack, 400); setTimeout(handBack, 1000); // retry in case the game was still waking up
+  })();
 }
 function gameEnded(g) {
   if (!active || active.g.id !== g.id) return; // already closed by us, or an older game
