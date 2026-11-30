@@ -1,0 +1,257 @@
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const path = require('path'), fs = require('fs'), { spawn, execFile, execFileSync } = require('child_process');
+const { scanAll } = require('./scanner');
+
+// A fullscreen game sitting over/behind the launcher makes Chromium decide the launcher is "occluded" and stop drawing it,
+// so it keeps receiving input but shows a stale picture. Turn that behaviour off.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
+// Xbox/Guide button during a game: bring the launcher forward and freeze the game; press again to resume.
+// Set to false if you'd rather the game keep running (frozen online games can disconnect).
+const PAUSE_GAME = true;
+
+ipcMain.handle('view:height', () => (win ? win.getContentSize()[1] : 0)); // window height in screen units, unaffected by page zoom
+
+let win, cache = new Map(), active = null, launchSeq = 0; // active = { g, hwnd, paused } for the game NEXUS launched
+const stateFile = () => path.join(app.getPath('userData'), 'state.json');
+const load = () => { try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { return {}; } };
+const save = s => fs.writeFileSync(stateFile(), JSON.stringify(s));
+
+app.whenReady().then(() => {
+  win = new BrowserWindow({
+    fullscreen: true, autoHideMenuBar: true, backgroundColor: '#040916', icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false }
+  });
+  win.removeMenu();
+  win.setFullScreen(true); // covers the whole screen, taskbar included
+  win.on('leave-full-screen', () => { if (!win.isMinimized() && !win.__windowedOnPurpose) win.setFullScreen(true); });
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  startGuideWatcher();
+  win.webContents.on('before-input-event', (e, i) => {
+    if (i.type === 'keyDown' && i.key === 'F11') { win.__windowedOnPurpose = win.isFullScreen(); win.setFullScreen(!win.isFullScreen()); }
+  });
+});
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => { // never leave a game frozen behind us
+  if (guideProc) guideProc.kill();
+  if (active && active.frozen && active.g.dir) {
+    try { execFileSync('powershell', ['-NoProfile', '-Command', freeze(active.g.dir, false)], { windowsHide: true, timeout: 8000 }); } catch {}
+  }
+});
+
+ipcMain.handle('games:scan', async () => {
+  const games = await scanAll(), st = load();
+  cache = new Map(games.map(g => [g.id, g]));
+  return games.map(g => ({ ...g, lastPlayed: Math.max(g.lastPlayed || 0, st[g.id] || 0) }));
+});
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const ps = (cmd, cb) => execFile('powershell', ['-NoProfile', '-Command', cmd], { windowsHide: true }, cb || (() => {}));
+const winHandle = () => { const b = win.getNativeWindowHandle(); return (b.length >= 8 ? b.readBigUInt64LE(0) : BigInt(b.readUInt32LE(0))).toString(); };
+const USER32 = `Add-Type -Name W -Namespace N -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p); [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool f); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId(); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool f); [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();';`;
+// Windows only lets a window take focus if the caller "just had input": tap Alt and share input with the current foreground window.
+const takeFocus = hwnd => `$p=[uint32]0; $t1=[N.W]::GetWindowThreadProcessId([N.W]::GetForegroundWindow(),[ref]$p); $t2=[N.W]::GetCurrentThreadId(); [N.W]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [N.W]::keybd_event(0x12,0,2,[UIntPtr]::Zero); [N.W]::AttachThreadInput($t2,$t1,$true) | Out-Null; [N.W]::ShowWindow([IntPtr]${hwnd},5) | Out-Null; [N.W]::BringWindowToTop([IntPtr]${hwnd}) | Out-Null; [N.W]::SetForegroundWindow([IntPtr]${hwnd}) | Out-Null; [N.W]::AttachThreadInput($t2,$t1,$false) | Out-Null;`;
+
+// Put the launcher directly behind the given window (or at the very bottom if none), without minimising it.
+let focusSeq = 0, launcherFront = true; // launcherFront: NEXUS is the screen the player is looking at
+function hideLauncher(after = '1', focusGame = false) {
+  if (!win) return;
+  focusSeq++; launcherFront = false; win.setAlwaysOnTop(false);
+  let cmd = `${USER32} [N.W]::SetWindowPos([IntPtr]${winHandle()}, [IntPtr]${after}, 0, 0, 0, 0, 0x13);`;
+  if (focusGame && after !== '1') cmd += ' ' + takeFocus(after);
+  ps(cmd);
+}
+// Taking focus back from a game is unreliable on Windows, so: jump above everything briefly, grab focus,
+// and retry shortly after in case a game or overlay stole it back.
+const grabFocus = () => {
+  if (!win) return;
+  win.show(); win.focus(); win.webContents.focus();
+  ps(`${USER32} ${takeFocus(winHandle())}`, () => { if (win) { win.focus(); win.webContents.focus(); } });
+};
+function showLauncher() {
+  if (!win) return;
+  const s = ++focusSeq; launcherFront = true;
+  win.restore(); win.show(); win.setAlwaysOnTop(true, 'screen-saver'); win.moveTop(); win.setFullScreen(true);
+  win.webContents.invalidate(); // force a fresh frame
+  grabFocus();
+  [250, 700].forEach(d => setTimeout(() => { if (s === focusSeq && win && !win.isFocused()) grabFocus(); }, d));
+  setTimeout(() => { if (s === focusSeq && win) { win.setAlwaysOnTop(false); if (!win.isFocused()) grabFocus(); } }, 900);
+}
+
+// ---- Pause / resume (Xbox button) ----
+const inDir = dir => `Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('${(dir + path.sep).replace(/'/g, "''")}', 'OrdinalIgnoreCase') }`;
+const NT = `Add-Type -Name P -Namespace N -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);';`;
+const freeze = (dir, on) => `${NT} ${inDir(dir)} | ForEach-Object { try { [N.P]::${on ? 'NtSuspendProcess' : 'NtResumeProcess'}($_.Handle) | Out-Null } catch {} }`;
+
+function pauseGame() {
+  if (!active || active.paused) return;
+  active.paused = true;
+  showLauncher(); // take focus FIRST: a frozen game window tends to hang on to it
+  const tok = active.freezeTok = Date.now();
+  setTimeout(() => { if (PAUSE_GAME && active && active.paused && active.freezeTok === tok && active.g.dir) { active.frozen = true; ps(freeze(active.g.dir, true)); } }, 1000);
+  win.webContents.send('game:paused', active.g.name);
+}
+function resumeGame() {
+  if (!active || !active.paused) return;
+  active.paused = false;
+  active.freezeTok = 0; // cancels a freeze that hasn't happened yet
+  if (PAUSE_GAME && active.frozen && active.g.dir) ps(freeze(active.g.dir, false));
+  active.frozen = false;
+  hideLauncher(active.hwnd || '1', true);
+  win.webContents.send('game:resumed');
+}
+function gameEnded(g) {
+  if (!active || active.g.id !== g.id) return; // already closed by us, or an older game
+  active = null;
+  showLauncher();
+  win.webContents.send('game:resumed');
+}
+// Close the running/paused game's processes so it stops using CPU/RAM
+// (used by "Quit game" and when a different game is picked).
+async function quitGame() {
+  const a = active;
+  if (!a) return;
+  active = null;
+  const g = a.g;
+  if (g.dir) await new Promise(r => ps(`${inDir(g.dir)} | Stop-Process -Force -ErrorAction SilentlyContinue`, r));
+  // Windows picks a new active window the moment the game dies (it was choosing the command window), so claim it straight away
+  // instead of waiting for Steam to notice, and again a moment later in case it moves.
+  grabFocus(); setTimeout(grabFocus, 400); setTimeout(grabFocus, 1000);
+  if (g.id.startsWith('steam:')) { for (let i = 0; i < 10 && (await steamRunning()) !== 0; i++) await sleep(1000); } // let Steam notice
+  else await sleep(1000);
+  if (win) { win.webContents.send('game:resumed'); grabFocus(); } // hides the paused bar and keeps Windows from handing focus to some other window
+}
+ipcMain.handle('game:resume', resumeGame);
+ipcMain.handle('game:quit', async () => { launchSeq++; await quitGame(); showLauncher(); });
+
+// Windows hides the Guide button from normal controller APIs, so a tiny background PowerShell script reads it
+// through XInput (undocumented entry #100) and prints a line each time it is pressed.
+const GUIDE_PS = String.raw`Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class X {
+  [StructLayout(LayoutKind.Sequential)] public struct S { public uint pk; public ushort b; public byte lt, rt; public short lx, ly, rx, ry; }
+  [DllImport("xinput1_4.dll", EntryPoint="#100")] public static extern int G(int i, out S s);
+}
+"@
+$prev = @(0,0,0,0)
+while ($true) {
+  for ($i = 0; $i -lt 4; $i++) {
+    $s = New-Object X+S
+    if ([X]::G($i, [ref]$s) -eq 0) {
+      $m = [int]$s.b
+      if ($s.lx -lt -18000) { $m = $m -bor 0x10000 }
+      if ($s.lx -gt 18000)  { $m = $m -bor 0x20000 }
+      if ($s.ly -gt 18000)  { $m = $m -bor 0x40000 }
+      if ($s.ly -lt -18000) { $m = $m -bor 0x80000 }
+      if ($m -ne $prev[$i]) {
+        $new = $m -band (-bnot $prev[$i])
+        if ($new -ne 0) { [Console]::Out.WriteLine("P $new"); [Console]::Out.Flush() }
+        $prev[$i] = $m
+      }
+    } else { $prev[$i] = 0 }
+  }
+  Start-Sleep -Milliseconds 40
+}`;
+// Newly pressed buttons arrive here straight from XInput, independent of which window has focus.
+// Guide = pause/resume. Everything else is forwarded to the launcher page as a backup for when
+// Windows brings the launcher to the front but refuses to give its page keyboard/gamepad focus.
+const PAD_MAP = [[0x1,'u'],[0x40000,'u'],[0x2,'d'],[0x80000,'d'],[0x4,'l'],[0x10000,'l'],[0x8,'r'],[0x20000,'r'],[0x100,'lb'],[0x200,'rb'],[0x1000,'a'],[0x2000,'b']];
+function onPad(mask) {
+  if ((mask & 0x400) && active) (active.paused ? resumeGame : pauseGame)();
+  if (!win || !launcherFront || (active && !active.paused)) return;
+  for (const [bit, name] of PAD_MAP) if (mask & bit) win.webContents.send('pad', name);
+}
+let guideProc = null;
+function startGuideWatcher() {
+  const file = path.join(app.getPath('userData'), 'guide.ps1');
+  fs.writeFileSync(file, GUIDE_PS);
+  guideProc = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
+  guideProc.stdout.on('data', d => { for (const line of String(d).split(/\r?\n/)) { const x = line.match(/^P (\d+)$/); if (x) onPad(Number(x[1])); } });
+  const lost = () => { try { if (win && !win.isDestroyed()) win.webContents.send('pad-fallback'); } catch {} };
+  guideProc.on('error', lost); guideProc.on('exit', lost);
+}
+
+// Steam records the running game's id in the registry (0 when nothing is running).
+const steamRunning = () => new Promise(res => execFile('reg',
+  ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'RunningAppID'], { windowsHide: true },
+  (err, out) => { const m = out && out.match(/RunningAppID\s+REG_DWORD\s+0x([0-9a-f]+)/i); res(m ? parseInt(m[1], 16) : 0); }));
+
+// Window handle of a process from the game's install folder that has a visible window (or null).
+const gameWindow = dir => new Promise(res => execFile('powershell', ['-NoProfile', '-Command',
+  `$p = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('${(dir + path.sep).replace(/'/g, "''")}', 'OrdinalIgnoreCase') -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $p.MainWindowHandle.ToInt64() }`],
+  { windowsHide: true }, (err, out) => { const n = !err && parseInt(out); res(n > 0 ? String(n) : null); }));
+
+// Wait for the game to start AND show its window, tuck the launcher just behind it, and bring it back when the game closes.
+async function watchSteam(g, appid, seq) {
+  const stale = () => seq !== launchSeq; // another game was launched (or this one was closed) in the meantime
+  let started = false;
+  for (let i = 0; i < 90 && !started; i++) { started = (await steamRunning()) === appid; if (stale()) return; if (!started) await sleep(1000); }
+  if (stale()) return;
+  if (!started) { launcherFront = true; return; }
+  active = { g, hwnd: null, paused: false }; // Xbox button works from here on
+  let hwnd = null;
+  for (let i = 0; i < 15 && !hwnd; i++) { hwnd = g.dir ? await gameWindow(g.dir) : null; if (stale()) return; if (!hwnd) await sleep(2000); } // gives up after ~30s
+  await sleep(1000);
+  if (stale()) return;
+  hwnd = (g.dir && await gameWindow(g.dir)) || hwnd;
+  if (stale()) return;
+  if (active && active.g.id === g.id) { active.hwnd = hwnd; if (!active.paused) hideLauncher(hwnd || '1'); }
+  while ((await steamRunning()) === appid) {
+    await sleep(2000);
+    if (stale()) return;
+    const h = g.dir && await gameWindow(g.dir); // some games swap their small launcher window for the real one
+    if (stale()) return;
+    if (h && h !== hwnd && active && !active.paused) { hwnd = h; active.hwnd = h; hideLauncher(hwnd); }
+  }
+  if (!stale()) gameEnded(g);
+}
+
+// Number of running processes from the game's install folder.
+const procCount = dir => new Promise(res => execFile('powershell', ['-NoProfile', '-Command', `@(${inDir(dir)}).Count`],
+  { windowsHide: true }, (err, out) => res(err ? 1 : (parseInt(out) || 0))));
+
+// For launchers with no "running game" signal (Epic): watch the game's install folder instead.
+async function watchByDir(g, seq) {
+  const stale = () => seq !== launchSeq;
+  if (!g.dir) { await sleep(8000); if (!stale()) hideLauncher(); return; }
+  let hwnd = null;
+  for (let i = 0; i < 30 && !hwnd; i++) { hwnd = await gameWindow(g.dir); if (stale()) return; if (!hwnd) await sleep(2000); } // up to ~60s
+  if (!hwnd) { launcherFront = true; return; }
+  active = { g, hwnd, paused: false };
+  await sleep(1000); if (stale()) return;
+  if (active && !active.paused) hideLauncher(hwnd);
+  let gone = 0;
+  while (gone < 2) {
+    await sleep(2000); if (stale()) return;
+    if (!active || active.paused) continue;
+    const h = await gameWindow(g.dir);
+    if (h && h !== hwnd) { hwnd = h; active.hwnd = h; hideLauncher(h); }
+    gone = (await procCount(g.dir)) === 0 ? gone + 1 : 0;
+  }
+  if (!stale()) gameEnded(g);
+}
+
+// The renderer only sends an id; the command to run comes from our own scan results.
+ipcMain.handle('game:launch', async (e, id) => {
+  const g = cache.get(id);
+  if (!g) return false;
+  // Picking the game that is already running/paused just goes back to it.
+  if (active && active.g.id === id) { active.paused ? resumeGame() : hideLauncher(active.hwnd || '1', true); return true; }
+  const seq = ++launchSeq;
+  launcherFront = false; // game is starting: stop steering the launcher with the controller
+  await quitGame(); // picking a different game closes the one that was running or paused
+  if (seq !== launchSeq) return false;
+  const st = load(); st[id] = Math.floor(Date.now() / 1000); save(st);
+  if (g.uri) {
+    await shell.openExternal(g.uri);
+    if (id.startsWith('steam:')) watchSteam(g, Number(id.slice(6)), seq);
+    else watchByDir(g, seq);
+  } else if (g.exe) {
+    const child = spawn(g.exe, [], { cwd: g.cwd, detached: true, stdio: 'ignore' });
+    child.on('error', () => {}); child.on('exit', () => { if (seq === launchSeq) gameEnded(g); }); child.unref();
+    setTimeout(() => { if (seq === launchSeq) { hideLauncher(); active = { g, hwnd: null, paused: false }; } }, 3000);
+  }
+  return true;
+});

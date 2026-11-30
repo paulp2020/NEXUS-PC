@@ -1,0 +1,13 @@
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+contextBridge.exposeInMainWorld('api', {
+  setZoom: f => webFrame.setZoomFactor(f),
+  viewHeight: () => ipcRenderer.invoke('view:height'),
+  scan: () => ipcRenderer.invoke('games:scan'),
+  launch: id => ipcRenderer.invoke('game:launch', id),
+  resume: () => ipcRenderer.invoke('game:resume'),
+  quit: () => ipcRenderer.invoke('game:quit'),
+  onPadFallback: cb => ipcRenderer.on('pad-fallback', () => cb()),
+  onPad: cb => ipcRenderer.on('pad', (e, name) => cb(name)),
+  onPaused: cb => ipcRenderer.on('game:paused', (e, name) => cb(name)),
+  onResumed: cb => ipcRenderer.on('game:resumed', () => cb())
+});
