@@ -1,5 +1,19 @@
 const $ = id => document.getElementById(id);
 
+// ---- Themes (the colours themselves live in style.css) ----
+const THEMES = [
+  ['nexus', 'NEXUS', 'linear-gradient(135deg,#040916,#0a3345 60%,#3fd8ff)'],
+  ['playstation', 'PlayStation style', 'linear-gradient(135deg,#0a2a78,#06308f 60%,#ffffff)'],
+  ['xbox', 'Xbox style', 'linear-gradient(135deg,#0b0f0b,#12300f 60%,#9bf00b)'],
+  ['synthwave', 'Synthwave', 'linear-gradient(135deg,#1b0536,#4a0a66 55%,#ff3ec9)'],
+  ['ember', 'Ember', 'linear-gradient(135deg,#120c08,#3a1708 55%,#ff8a1f)'],
+  ['aurora', 'Aurora', 'linear-gradient(135deg,#05161b,#0d4a45 55%,#5cffc4)'],
+  ['oled', 'OLED Black', 'linear-gradient(135deg,#000,#1a1a1a 60%,#ffffff)']
+];
+const getTheme = () => { try { const t = localStorage.getItem('nexus-theme'); return THEMES.some(x => x[0] === t) ? t : 'nexus'; } catch { return 'nexus'; } };
+const applyTheme = id => { document.documentElement.dataset.theme = id; };
+applyTheme(getTheme());
+
 // Selection highlight that doesn't rely on :focus. Windows sometimes keeps keyboard focus on the game even though
 // the launcher is on screen; the page still gets controller input but would draw no focus ring.
 let cur = null;
@@ -19,8 +33,8 @@ const launchers = () => ['All', ...new Set(games.map(g => g.launcher))];
 function show(g) {
   $('hChip').textContent = g.launcher; $('hTitle').textContent = g.name; $('hMeta').textContent = 'Installed';
   const a = flip ? $('bgA') : $('bgB'), b = flip ? $('bgB') : $('bgA'); flip = !flip;
-  a.style.background = (g.art ? `url(${g.art.hero}),` : '') +
-    `radial-gradient(circle at 70% 40%,hsl(${hue(g.name)} 70% 45%),transparent 60%),` + grad(g);
+  a.style.background = (g.art ? `url("${g.art.hero}"),` : '') +
+    `radial-gradient(circle at 70% 40%,var(--blue),transparent 60%),linear-gradient(120deg,var(--bg2),var(--bg1))`;
   a.style.backgroundSize = 'cover'; a.style.backgroundPosition = 'center';
   a.classList.add('on'); b.classList.remove('on');
 }
@@ -28,39 +42,43 @@ function show(g) {
 // Shows a "Launching" screen until the game/Steam takes focus, and ignores extra clicks meanwhile.
 let busy = false, pausedName = null, modalEl = null;
 async function launch(g) {
-  if (busy || modalEl) return;
-  if (pausedName === g.name) return api.resume();
+  if (busy || modalEl) return false;
+  if (pausedName === g.name) { api.resume(); return true; }
   if (pausedName) {
     const old = pausedName;
-    if (!(await confirmBox('Close ' + old + ' and play ' + g.name + '? Unsaved progress in ' + old + ' will be lost.', 'Close & play'))) return;
+    if (!(await confirmBox('Close ' + old + ' and play ' + g.name + '? Unsaved progress in ' + old + ' will be lost.', 'Close & play'))) return false;
     await api.quit();
   }
   busy = true;
   const o = document.createElement('div');
-  o.style.cssText = 'position:fixed;inset:0;z-index:10;display:grid;place-content:center;text-align:center;background:#040916d9;font-size:30px;font-weight:600';
+  o.style.cssText = 'position:fixed;inset:0;z-index:40;display:grid;place-content:center;text-align:center;background:var(--overlay);font-size:30px;font-weight:600';
   o.textContent = 'Launching ' + g.name + '\u2026';
   document.body.append(o);
   const done = () => { clearTimeout(t); o.remove(); busy = false; };
   const t = setTimeout(done, 20000);
   addEventListener('blur', () => addEventListener('focus', done, { once: true }), { once: true });
   api.launch(g.id);
+  return true;
 }
 
 function card(g, cls) {
   const b = document.createElement('button'), img = g.art && (cls === 'wide' ? g.art.wide : g.art.poster);
-  b.className = `card ${cls}${img ? '' : ' noart'}`; b.dataset.i = g.name[0];
-  b.style.backgroundImage = (img ? `url(${img}),` : '') + grad(g); b.style.backgroundSize = 'cover';
+  b.className = `card ${cls}${img ? '' : ' noart'}`; b.dataset.i = g.name[0]; b.dataset.id = g.id;
+  b.style.backgroundImage = (img ? `url("${img}"),` : '') + grad(g); b.style.backgroundSize = 'cover';
   const n = document.createElement('span'); n.className = 'name'; n.textContent = g.name; b.append(n);
-  b.onfocus = () => show(g); b.onclick = () => launch(g);
+  b.onfocus = () => show(g); b.onclick = () => openDetail(g);
   return b;
 }
 
+function extraTile(label, fn) {
+  const b = document.createElement('button'); b.className = 'tile'; b.textContent = label; b.onclick = fn; return b;
+}
 function render() {
   $('r0').replaceChildren(...launchers().map(l => {
     const b = document.createElement('button');
     b.className = 'tile' + (l === filter ? ' sel' : ''); b.textContent = l; b.onclick = () => setFilter(l);
     return b;
-  }));
+  }), extraTile('Rescan', () => load()), extraTile('Themes', openThemes));
   const recent = games.filter(g => g.lastPlayed > 0).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, 8);
   $('r1').replaceChildren(...recent.map(g => card(g, 'wide')));
   $('h1').hidden = $('r1').hidden = !recent.length;
@@ -79,8 +97,12 @@ async function load() {
 }
 
 function move(dx, dy) {
-  if (modalEl) { // arrows only switch between the dialog's buttons
-    const bs = [...modalEl.querySelectorAll('button')], n = bs[bs.indexOf(document.activeElement) + dx];
+  if (modalEl) { // arrows only switch between the dialog's buttons (the theme picker is a grid, so up/down jump a row)
+    const bs = [...modalEl.querySelectorAll('button')], n = bs[bs.indexOf(document.activeElement) + (dx || dy * (modalEl.cols || 0))];
+    n && n.focus(); return;
+  }
+  if (detailEl) { // game page: left/right between its buttons
+    const bs = [...detailEl.querySelectorAll('.btn')].filter(b => !b.hidden), n = bs[bs.indexOf(document.activeElement) + dx];
     n && n.focus(); return;
   }
   const rows = [pbtns, $('r0'), $('r1'), $('r2')].filter(r => r.offsetParent && r.children.length), cur = document.activeElement;
@@ -100,10 +122,15 @@ addEventListener('keydown', e => {
 let lastFrame = performance.now(); // proves the page is still being drawn
 (function tickFrame() { lastFrame = performance.now(); requestAnimationFrame(tickFrame); })();
 let lastDirect = 0; // last time the page read the controller itself (only works while Windows gives it focus)
+function goBack() {
+  if (modalEl) return modalEl.cancel();
+  if (detailEl) return closeDetail();
+  const f = $('r1').hidden ? $('r2') : $('r1'); f.firstChild && f.firstChild.focus();
+}
 const act = {
   l: () => move(-1, 0), r: () => move(1, 0), u: () => move(0, -1), d: () => move(0, 1),
   a: () => document.activeElement && document.activeElement.click(),
-  b: () => { if (modalEl) return modalEl.cancel(); const f = $('r1').hidden ? $('r2') : $('r1'); f.firstChild && f.firstChild.focus(); },
+  b: () => goBack(),
   lb: () => cycle(-1), rb: () => cycle(1)
 };
 // Main path: buttons read by the app itself (XInput) and relayed here. Unlike the page's own gamepad reading,
@@ -121,7 +148,7 @@ setInterval(() => {
   press('l', bt(14) || ax[0] < -.6, () => move(-1, 0)); press('r', bt(15) || ax[0] > .6, () => move(1, 0));
   press('u', bt(12) || ax[1] < -.6, () => move(0, -1)); press('d', bt(13) || ax[1] > .6, () => move(0, 1));
   press('a', bt(0), () => document.activeElement.click());
-  press('b', bt(1), () => { if (modalEl) return modalEl.cancel(); const f = $('r1').hidden ? $('r2') : $('r1'); f.firstChild && f.firstChild.focus(); });
+  press('b', bt(1), () => goBack());
   press('lb', bt(4), () => cycle(-1)); press('rb', bt(5), () => cycle(1));
 }, 60);
 
@@ -130,7 +157,7 @@ function confirmBox(text, yesLabel) {
   return new Promise(res => {
     const prev = document.activeElement;
     modalEl = document.createElement('div');
-    modalEl.style.cssText = 'position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;text-align:center;gap:22px;background:#040916ee;font-size:26px;font-weight:600;padding:32px';
+    modalEl.className = 'modal';
     const msg = document.createElement('div'); msg.style.maxWidth = '30em'; msg.textContent = text;
     const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:16px';
     const mk = (label, v) => { const b = document.createElement('button'); b.className = 'tile'; b.textContent = label; b.style.cssText = 'flex:none;width:auto;height:auto;padding:12px 30px;border-radius:999px;font-size:20px'; b.onclick = () => close(v); return b; };
@@ -140,9 +167,83 @@ function confirmBox(text, yesLabel) {
   });
 }
 
+// ---- Game page: big banner, description, Play, and a way to set your own image ----
+let detailEl = null, detailPrev = null, detailId = null, detailDirty = false;
+const decode = t => new DOMParser().parseFromString(t || '', 'text/html').documentElement.textContent;
+const mkEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+function openDetail(g) {
+  if (modalEl || busy || detailEl) return;
+  detailPrev = document.activeElement; detailId = g.id; detailDirty = false;
+  const d = detailEl = mkEl('div'); d.id = 'detail';
+  const full = mkEl('div', 'dfull'), hero = mkEl('div', 'dhero'), body = mkEl('div', 'dbody'), poster = mkEl('div', 'dposter');
+  const text = mkEl('div', 'dtext'), chips = mkEl('div', 'dchips'), syn = mkEl('p', 'dsyn'), btns = mkEl('div', 'dbtns');
+  poster.dataset.i = g.name[0];
+  chips.append(mkEl('span', '', g.launcher));
+  const btn = (label, primary, fn) => { const b = mkEl('button', 'btn' + (primary ? ' primary' : ''), label); b.onclick = fn; return b; };
+  const paint = () => {
+    const a = g.art, layer = img => (img ? `url("${img}"),` : '') + grad(g), big = a && (a.hero || a.wide);
+    full.style.backgroundImage = hero.style.backgroundImage = layer(big);
+    poster.className = 'dposter' + (a && a.poster ? '' : ' noart'); poster.style.backgroundImage = layer(a && a.poster);
+    reset.hidden = !g.customArt;
+  };
+  const label = pausedName === g.name ? 'Resume' : pausedName ? 'Close ' + pausedName + ' & play' : 'Play';
+  const play = btn('▶  ' + label, true, async () => { if (await launch(g)) closeDetail(true); });
+  const change = btn('Change image', false, async () => {
+    const r = await api.artPick(g.id);
+    if (r) { if (!g.customArt) g.origArt = g.art; g.art = { poster: r, wide: r, hero: r }; g.customArt = true; detailDirty = true; paint(); }
+    change.focus();
+  });
+  const reset = btn('Reset image', false, async () => {
+    await api.artClear(g.id); g.art = g.origArt; g.customArt = false; detailDirty = true; paint(); change.focus();
+  });
+  const back = btn('Back', false, () => closeDetail());
+  btns.append(play, change, reset, back);
+  text.append(chips, mkEl('h1', '', g.name), syn, btns, mkEl('div', 'dhint', 'A SELECT   ·   B BACK'));
+  body.append(poster, text); d.append(full, hero, body); document.body.append(d);
+  paint(); play.focus();
+  if (g.id.startsWith('steam:')) {
+    syn.textContent = 'Loading description…';
+    api.details(g.id).then(info => {
+      if (detailEl !== d) return;
+      if (!info) { syn.textContent = 'No description available right now (you may be offline).'; return; }
+      syn.textContent = decode(info.desc);
+      [info.year, info.dev, ...(info.genres || [])].filter(Boolean).forEach(x => chips.append(mkEl('span', '', x)));
+    }).catch(() => { if (detailEl === d) syn.textContent = ''; });
+  } else syn.textContent = g.launcher + ' games don’t have a description yet — you can still set your own banner with Change image.';
+}
+function closeDetail(quiet) {
+  if (!detailEl) return;
+  detailEl.remove(); detailEl = null;
+  const rowId = detailPrev && detailPrev.parentElement && detailPrev.parentElement.id;
+  if (detailDirty) { detailDirty = false; render(); }
+  if (quiet) return;
+  const sel = '[data-id="' + CSS.escape(detailId) + '"]';
+  const t = (rowId && $(rowId) && $(rowId).querySelector(sel)) || document.querySelector(sel) || (detailPrev && detailPrev.isConnected ? detailPrev : null);
+  t && t.focus();
+}
+
+// ---- Theme picker: arrows preview a theme, A keeps it, B cancels ----
+function openThemes() {
+  if (modalEl) return;
+  const prev = document.activeElement, orig = getTheme();
+  modalEl = mkEl('div', 'modal'); modalEl.cols = 4;
+  const row = mkEl('div', 'themes');
+  const close = () => { modalEl.remove(); modalEl = null; prev && prev.isConnected && prev.focus(); };
+  modalEl.cancel = () => { applyTheme(orig); close(); };
+  let start = null;
+  THEMES.forEach(([id, name, sw]) => {
+    const b = mkEl('button', 'theme'); const i = mkEl('i'); i.style.background = sw; b.append(i, name);
+    b.onfocus = () => applyTheme(id);
+    b.onclick = () => { try { localStorage.setItem('nexus-theme', id); } catch {} close(); };
+    if (id === orig) start = b; row.append(b);
+  });
+  modalEl.append(mkEl('div', '', 'Choose a theme'), row, mkEl('div', 'mhint', 'ARROWS PREVIEW   ·   A KEEP   ·   B CANCEL'));
+  document.body.append(modalEl); (start || row.firstChild).focus();
+}
+
 // Bar shown while a game is paused (Xbox button). The rest of the launcher stays usable.
 const pb = document.createElement('div'), pbtns = document.createElement('div'), plabel = document.createElement('span');
-pb.hidden = true; pb.style.cssText = 'display:flex;align-items:center;gap:18px;margin:0 32px;padding:8px 8px 8px 22px;border-radius:999px;background:#ffffff14;border:1px solid #3fd8ff66;width:fit-content;max-width:calc(100% - 64px)';
+pb.hidden = true; pb.style.cssText = 'display:flex;align-items:center;gap:18px;margin:0 32px;padding:8px 8px 8px 22px;border-radius:999px;background:#ffffff14;border:1px solid var(--accent-line);width:fit-content;max-width:calc(100% - 64px)';
 plabel.style.cssText = 'font-weight:600'; pbtns.style.cssText = 'display:flex;gap:10px';
 const pbtn = (label, fn) => { const b = document.createElement('button'); b.className = 'tile'; b.textContent = label; b.style.cssText = 'flex:none;width:auto;height:auto;padding:9px 24px;border-radius:999px;font-size:16px'; b.onclick = fn; return b; };
 const resumeBtn = pbtn('Resume', () => api.resume());
@@ -150,7 +251,7 @@ pbtns.append(resumeBtn, pbtn('Quit game', async () => {
   if (await confirmBox('Quit ' + pausedName + '? Unsaved progress will be lost.', 'Quit game')) api.quit();
 }));
 pb.append(plabel, pbtns); document.querySelector('.top').after(pb);
-api.onPaused(name => { pausedName = name; plabel.textContent = '\u23F8  ' + name + ' is paused'; pb.hidden = false; resumeBtn.focus(); fit(); });
+api.onPaused(name => { closeDetail(true); pausedName = name; plabel.textContent = '\u23F8  ' + name + ' is paused'; pb.hidden = false; resumeBtn.focus(); fit(); });
 api.onResumed(() => {
   setTimeout(fit, 0);
   const was = pb.contains(document.activeElement);
@@ -179,6 +280,7 @@ document.fonts && document.fonts.ready.then(fit);
 addEventListener('focus', () => {
   if (modalEl) return;
   const c = document.activeElement;
+  if (detailEl) { if (!c || c === document.body) { const f = detailEl.querySelector('.btn'); f && f.focus(); } return; }
   if (!c || c === document.body) { const f = (!pb.hidden && pb.querySelector('button')) || (!$('r1').hidden && $('r1').firstChild) || $('r2').firstChild; f && f.focus({ preventScroll: true }); }
 });
 
