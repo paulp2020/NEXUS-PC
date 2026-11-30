@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net } = require('electron');
 const path = require('path'), fs = require('fs'), { spawn, execFile, execFileSync } = require('child_process');
 const { scanAll } = require('./scanner');
 
@@ -41,10 +41,52 @@ app.on('before-quit', () => { // never leave a game frozen behind us
   }
 });
 
+// ---- Custom game images (set from a game's page) ----
+// Saved as small JPEGs in the app's data folder and handed to the page as data URLs.
+const artDir = () => { const d = path.join(app.getPath('userData'), 'art'); fs.mkdirSync(d, { recursive: true }); return d; };
+const artFile = id => path.join(artDir(), id.replace(/[^a-z0-9]+/gi, '_') + '.jpg');
+const artData = id => { try { return 'data:image/jpeg;base64,' + fs.readFileSync(artFile(id)).toString('base64'); } catch { return null; } };
+let dialogOpen = false; // while the file picker is open the controller must not move the launcher behind it
+
 ipcMain.handle('games:scan', async () => {
   const games = await scanAll(), st = load();
   cache = new Map(games.map(g => [g.id, g]));
-  return games.map(g => ({ ...g, lastPlayed: Math.max(g.lastPlayed || 0, st[g.id] || 0) }));
+  return games.map(g => {
+    const out = { ...g, lastPlayed: Math.max(g.lastPlayed || 0, st[g.id] || 0) }, c = artData(g.id);
+    if (c) { out.origArt = g.art; out.art = { poster: c, wide: c, hero: c }; out.customArt = true; }
+    return out;
+  });
+});
+ipcMain.handle('art:pick', async (e, id) => {
+  if (!cache.has(id)) return null;
+  dialogOpen = true;
+  try {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose an image for this game', properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    let img = nativeImage.createFromPath(r.filePaths[0]);
+    if (img.isEmpty()) return null;
+    if (img.getSize().width > 1920) img = img.resize({ width: 1920, quality: 'good' });
+    fs.writeFileSync(artFile(id), img.toJPEG(88));
+    return artData(id);
+  } catch { return null; } finally { dialogOpen = false; }
+});
+ipcMain.handle('art:clear', (e, id) => { try { fs.unlinkSync(artFile(id)); } catch {} return true; });
+
+// ---- Game info for the game page (Steam only, cached on disk for 30 days) ----
+ipcMain.handle('game:details', async (e, id) => {
+  const m = /^steam:(\d+)$/.exec(id); if (!m) return null;
+  const dir = path.join(app.getPath('userData'), 'details'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, m[1] + '.json');
+  let cached = null;
+  try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); if (Date.now() - cached.t < 30 * 864e5) return cached.d; } catch {}
+  try {
+    const res = await net.fetch(`https://store.steampowered.com/api/appdetails?appids=${m[1]}&l=english`, { signal: AbortSignal.timeout(8000) });
+    const j = await res.json(), d = j[m[1]] && j[m[1]].success && j[m[1]].data;
+    if (!d) return cached ? cached.d : null;
+    const out = { desc: d.short_description || '', genres: (d.genres || []).map(x => x.description).slice(0, 4), dev: (d.developers || []).join(', '), year: (d.release_date && d.release_date.date) || '' };
+    fs.writeFileSync(file, JSON.stringify({ t: Date.now(), d: out }));
+    return out;
+  } catch { return cached ? cached.d : null; }
 });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -180,7 +222,7 @@ while ($true) {
 const PAD_MAP = [[0x1,'u'],[0x40000,'u'],[0x2,'d'],[0x80000,'d'],[0x4,'l'],[0x10000,'l'],[0x8,'r'],[0x20000,'r'],[0x100,'lb'],[0x200,'rb'],[0x1000,'a'],[0x2000,'b']];
 function onPad(mask) {
   if ((mask & 0x400) && active) (active.paused ? resumeGame : pauseGame)();
-  if (!win || !launcherFront || (active && !active.paused)) return;
+  if (!win || !launcherFront || dialogOpen || (active && !active.paused)) return;
   for (const [bit, name] of PAD_MAP) if (mask & bit) win.webContents.send('pad', name);
 }
 let guideProc = null;
