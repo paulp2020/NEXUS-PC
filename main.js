@@ -90,7 +90,16 @@ function pauseGame() {
   active.paused = true;
   showLauncher(); // take focus FIRST: a frozen game window tends to hang on to it
   const tok = active.freezeTok = Date.now();
-  setTimeout(() => { if (PAUSE_GAME && active && active.paused && active.freezeTok === tok && active.g.dir) { active.frozen = true; ps(freeze(active.g.dir, true)); } }, 1000);
+  // Freeze only once NEXUS really has focus, then give the game time to notice it lost focus and open its own pause menu.
+  const t0 = Date.now();
+  const tryFreeze = () => {
+    if (!(PAUSE_GAME && active && active.paused && active.freezeTok === tok && active.g.dir)) return;
+    if (!(win && win.isFocused()) && Date.now() - t0 < 4000) return setTimeout(tryFreeze, 250);
+    setTimeout(() => {
+      if (PAUSE_GAME && active && active.paused && active.freezeTok === tok && active.g.dir) { active.frozen = true; ps(freeze(active.g.dir, true)); }
+    }, 1800);
+  };
+  setTimeout(tryFreeze, 500);
   win.webContents.send('game:paused', active.g.name);
 }
 function resumeGame() {
