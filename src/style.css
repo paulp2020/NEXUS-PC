@@ -97,8 +97,8 @@ h2{font-size:17px;font-weight:var(--weight);margin:20px 32px 6px}
 #detail{position:fixed;inset:0;z-index:20;background:var(--base);overflow:hidden;font-family:var(--font)}
 #detail .dfull,#detail .dhero{position:absolute;left:0;right:0;background-size:cover;background-position:center top}
 #detail .dfull{top:0;bottom:0;filter:blur(28px) saturate(1.2);transform:scale(1.15);opacity:.35}
-#detail .dhero{top:0;height:66%}
-#detail .dhero::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 35%,var(--base) 100%),linear-gradient(90deg,var(--base) 0%,transparent 55%)}
+#detail .dhero{top:0;height:72%;-webkit-mask-image:linear-gradient(180deg,#000 40%,transparent 100%);mask-image:linear-gradient(180deg,#000 40%,transparent 100%)}
+#detail .dhero::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,var(--base) 0%,transparent 55%)}
 #detail .dbody{position:absolute;left:0;right:0;bottom:0;padding:0 6vw 5.5vh;display:flex;gap:3vw;align-items:flex-end}
 #detail .dposter{flex:0 0 clamp(120px,13vw,220px);aspect-ratio:2/3;border-radius:var(--radius);background-size:cover;background-position:center;box-shadow:0 10px 40px #000a;position:relative;overflow:hidden}
 #detail .dposter.noart::before{content:attr(data-i);position:absolute;right:12px;top:-8px;font-size:120px;font-weight:800;opacity:.18;line-height:1}
@@ -115,7 +115,7 @@ h2{font-size:17px;font-weight:var(--weight);margin:20px 32px 6px}
 
 /* ---------- Dialogs ---------- */
 .modal{position:fixed;inset:0;z-index:30;display:grid;place-content:center;justify-items:center;text-align:center;gap:22px;background:var(--overlay);font-size:26px;font-weight:600;padding:32px}
-.themes{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;max-width:1100px}
+.themes{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;max-width:880px}
 .theme{flex:none;width:200px;border:0;border-radius:var(--radius);padding:10px;background:var(--soft);color:var(--text);font:var(--weight) 16px var(--font);cursor:pointer;text-align:center}
 .theme i{display:block;height:64px;border-radius:calc(var(--radius) - 4px);margin-bottom:8px}
 .theme.cur,.theme:focus-visible{outline:0;transform:scale(var(--lift));box-shadow:0 0 0 3px var(--ring),0 0 30px var(--glow)}
