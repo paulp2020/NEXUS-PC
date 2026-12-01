@@ -132,6 +132,21 @@ h2{font-size:17px;font-weight:var(--weight);margin:20px 32px 6px}
 .menu .btn.danger{color:#ff8a8a}
 .menu hr{border:0;border-top:1px solid var(--panel-line);margin:6px 0;width:100%}
 
+/* Achievements */
+.ach{font-size:22px}
+.prog{width:min(760px,92vw);height:10px;border-radius:99px;background:var(--soft);overflow:hidden}
+.prog i{display:block;height:100%;background:linear-gradient(90deg,var(--cyan),var(--blue))}
+.alist{display:flex;flex-direction:column;gap:8px;width:min(760px,92vw);max-height:58vh;overflow:auto;scrollbar-width:none;padding:10px 20px}
+.alist::-webkit-scrollbar{display:none}
+.arow{display:flex;align-items:center;gap:16px;text-align:left;border:0;border-radius:var(--radius);padding:10px 16px;background:color-mix(in srgb,var(--base) 82%,#fff 10%);color:var(--text);font:var(--weight) 16px var(--font)}
+.arow img{width:56px;height:56px;border-radius:8px;flex:none;object-fit:cover;background:#0006}
+.arow .atext{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.arow .atext span{font-weight:400;font-size:14px;color:var(--muted)}
+.arow em{font-style:normal;font-size:13px;color:var(--muted);flex:none}
+.arow.locked{opacity:.55}.arow.locked img{filter:grayscale(1)}
+.arow.cur,.arow:focus-visible{outline:0;transform:scale(1.02);box-shadow:0 0 0 3px var(--ring),0 0 30px var(--glow);opacity:1}
+.arow{transition:transform .18s,box-shadow .18s}
+
 /* Short messages */
 .toast{position:fixed;left:50%;bottom:5vh;transform:translateX(-50%);z-index:60;max-width:80vw;background:var(--overlay);border:1px solid var(--accent-line);border-radius:999px;padding:.7em 1.6em;font:var(--weight) 17px var(--font);box-shadow:0 8px 30px #000a;text-align:center}
 
