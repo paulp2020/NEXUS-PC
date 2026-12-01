@@ -10,7 +10,7 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // Xbox/Guide button during a game: bring the launcher forward and freeze the game; press again to resume.
 // Set to false if you'd rather the game keep running (frozen online games can disconnect).
-const PAUSE_GAME = true;
+let PAUSE_GAME = true; // can be switched in Settings
 
 ipcMain.handle('view:height', () => (win ? win.getContentSize()[1] : 0)); // window height in screen units, unaffected by page zoom
 
@@ -19,7 +19,12 @@ const stateFile = () => path.join(app.getPath('userData'), 'state.json');
 const load = () => { try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { return {}; } };
 const save = s => fs.writeFileSync(stateFile(), JSON.stringify(s));
 
+const prefsFile = () => path.join(app.getPath('userData'), 'prefs.json');
+const loadPrefs = () => { try { return JSON.parse(fs.readFileSync(prefsFile(), 'utf8')); } catch { return {}; } };
+const savePrefs = p => { try { fs.writeFileSync(prefsFile(), JSON.stringify(p)); } catch {} };
+
 app.whenReady().then(() => {
+  PAUSE_GAME = loadPrefs().pauseGame !== false;
   win = new BrowserWindow({
     fullscreen: true, autoHideMenuBar: true, backgroundColor: '#040916', icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false }
@@ -69,6 +74,24 @@ ipcMain.handle('art:pick', async (e, id) => {
     fs.writeFileSync(artFile(id), img.toJPEG(88));
     return artData(id);
   } catch { return null; } finally { dialogOpen = false; }
+});
+// ---- Settings menu ----
+ipcMain.handle('settings:get', () => ({
+  pauseGame: PAUSE_GAME, version: app.getVersion(), packaged: app.isPackaged,
+  startWithWindows: app.isPackaged ? app.getLoginItemSettings().openAtLogin : false
+}));
+ipcMain.handle('settings:set', (e, key, value) => {
+  if (key === 'pauseGame') { PAUSE_GAME = !!value; savePrefs({ ...loadPrefs(), pauseGame: PAUSE_GAME }); return PAUSE_GAME; }
+  if (key === 'startWithWindows') { // only meaningful for the installed app (a dev run would register the wrong program)
+    if (!app.isPackaged) return false;
+    app.setLoginItemSettings({ openAtLogin: !!value }); return app.getLoginItemSettings().openAtLogin;
+  }
+  return null;
+});
+ipcMain.handle('app:exit', () => { app.quit(); });
+ipcMain.handle('power:action', (e, what) => {
+  const cmd = { sleep: ['rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0']], restart: ['shutdown', ['/r', '/t', '0']], shutdown: ['shutdown', ['/s', '/t', '0']] }[what];
+  if (cmd) execFile(cmd[0], cmd[1], { windowsHide: true }, () => {});
 });
 ipcMain.handle('art:clear', (e, id) => { try { fs.unlinkSync(artFile(id)); } catch {} return true; });
 
