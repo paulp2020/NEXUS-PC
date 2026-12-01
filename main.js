@@ -165,28 +165,31 @@ const unCdata = t => t.replace(/^\s*<!\[CDATA\[|\]\]>\s*$/g, '').trim();
 const xmlTag = (b, t) => { const m = b.match(new RegExp('<' + t + '>([\\s\\S]*?)</' + t + '>')); return m ? unCdata(m[1]) : ''; };
 ipcMain.handle('game:achievements', async (e, id) => {
   if (!/^steam:\d+$/.test(id)) return { error: 'unsupported' };
-  const appId = id.slice(6), dir = path.join(app.getPath('userData'), 'achievements'); fs.mkdirSync(dir, { recursive: true });
+  const appId = id.slice(6), dir = path.join(app.getPath('userData'), 'achievements2'); fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, appId + '.json');
   let cached = null;
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); if (Date.now() - cached.t < 36e5) return cached.d; } catch {}
-  const users = await steamUsers();
+  const users = (await steamUsers()).slice(0, 4);
   if (!users.length) return cached ? cached.d : { error: 'nouser' };
-  let why = 'none';
-  for (const u of users) { // most recently used Steam account first
+  let why = 'none', best = null, dbg = '';
+  for (const u of users) { // every Steam account on this PC: use the one that actually has unlocks for this game
     try {
       const r = await net.fetch(`https://steamcommunity.com/profiles/${u}/stats/${appId}/?xml=1&l=english`, { signal: AbortSignal.timeout(10000) });
       const x = await r.text();
+      dbg += `--- ${u} (HTTP ${r.status}) ---\n${x.slice(0, 2500)}\n\n`;
       const list = [...x.matchAll(/<achievement\b([^>]*)>([\s\S]*?)<\/achievement>/g)].map(m => {
-        const unlocked = /closed="1"/.test(m[1]);
-        return { name: xmlTag(m[2], 'name'), desc: xmlTag(m[2], 'description'), unlocked, time: Number(xmlTag(m[2], 'unlockTimestamp')) || 0,
+        const time = Number(xmlTag(m[2], 'unlockTimestamp')) || 0;
+        const unlocked = /closed\s*=\s*["']?1/i.test(m[1]) || xmlTag(m[2], 'closed') === '1' || time > 0;
+        return { name: xmlTag(m[2], 'name'), desc: xmlTag(m[2], 'description'), unlocked, time,
           icon: (xmlTag(m[2], unlocked ? 'iconClosed' : 'iconOpen') || xmlTag(m[2], 'iconClosed')).replace(/^http:/, 'https:') };
       }).filter(a => a.name);
       if (!list.length) { why = /private/i.test(x) ? 'private' : 'none'; continue; }
-      const out = { total: list.length, unlocked: list.filter(a => a.unlocked).length, list };
-      try { fs.writeFileSync(file, JSON.stringify({ t: Date.now(), d: out })); } catch {}
-      return out;
+      const out = { total: list.length, unlocked: list.filter(a => a.unlocked).length, list, account: u };
+      if (!best || out.unlocked > best.unlocked) best = out;
     } catch { why = 'offline'; }
   }
+  try { fs.writeFileSync(path.join(app.getPath('userData'), 'achievements-debug.txt'), `app ${appId}\n` + dbg); } catch {}
+  if (best) { try { fs.writeFileSync(file, JSON.stringify({ t: Date.now(), d: best })); } catch {} return best; }
   return cached ? cached.d : { error: why };
 });
 
