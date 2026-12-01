@@ -105,7 +105,7 @@ function move(dx, dy) {
     const bs = [...detailEl.querySelectorAll('.btn')].filter(b => !b.hidden), n = bs[bs.indexOf(document.activeElement) + dx];
     n && n.focus(); return;
   }
-  const rows = [pbtns, $('r0'), $('r1'), $('r2')].filter(r => r.offsetParent && r.children.length), cur = document.activeElement;
+  const rows = [$('topr'), pbtns, $('r0'), $('r1'), $('r2')].filter(r => r.offsetParent && r.children.length), cur = document.activeElement;
   const r = rows.findIndex(x => x.contains(cur));
   if (r < 0) { rows[rows.length - 1].firstChild.focus(); return; }
   const it = [...rows[r].children], i = it.indexOf(cur);
@@ -222,6 +222,41 @@ function closeDetail(quiet) {
   t && t.focus();
 }
 
+// ---- Settings menu (top right): themes, toggles, power options, exit ----
+async function openSettings() {
+  if (modalEl || busy) return;
+  const prev = $('gear'), st = (await api.getSettings()) || {};
+  if (modalEl) return;
+  modalEl = mkEl('div', 'modal'); modalEl.cols = 1;
+  const menu = mkEl('div', 'menu');
+  const close = () => { if (!modalEl) return; modalEl.remove(); modalEl = null; };
+  modalEl.cancel = () => { close(); prev.focus(); };
+  const item = (label, value, fn, cls) => {
+    const b = mkEl('button', 'btn' + (cls ? ' ' + cls : '')); b.append(mkEl('span', '', label)); const v = mkEl('b', '', value || ''); b.append(v);
+    b.onclick = () => fn(b, v); menu.append(b); return b;
+  };
+  const onoff = x => x ? 'On' : 'Off';
+  // Confirm first, then act; if the player backs out, return to this menu.
+  const confirmThen = async (text, yes, fn) => { close(); if (await confirmBox(text, yes)) fn(); else openSettings(); };
+  item('Themes', '\u203A', () => { close(); prev.focus(); openThemes(); });
+  item('Rescan games', '\u203A', () => { close(); prev.focus(); load(); });
+  hr(menu);
+  item('Pause game with the Xbox button', onoff(st.pauseGame), async (b, v) => { st.pauseGame = await api.setSetting('pauseGame', !st.pauseGame); v.textContent = onoff(st.pauseGame); });
+  item('24-hour clock', onoff(clock24()), (b, v) => { try { localStorage.setItem('nexus-clock24', clock24() ? '0' : '1'); } catch {} tick(); v.textContent = onoff(clock24()); });
+  item('Start NEXUS with Windows', st.packaged ? onoff(st.startWithWindows) : 'Installed app only', async (b, v) => {
+    if (!st.packaged) return; st.startWithWindows = await api.setSetting('startWithWindows', !st.startWithWindows); v.textContent = onoff(st.startWithWindows);
+  });
+  hr(menu);
+  item('Sleep PC', '', () => confirmThen('Put the PC to sleep?', 'Sleep', () => api.power('sleep')));
+  item('Restart PC', '', () => confirmThen('Restart the PC? Anything unsaved will be lost.', 'Restart', () => api.power('restart')));
+  item('Shut down PC', '', () => confirmThen('Shut down the PC? Anything unsaved will be lost.', 'Shut down', () => api.power('shutdown')));
+  hr(menu);
+  item('Exit NEXUS', '', () => confirmThen(pausedName ? 'Exit NEXUS? ' + pausedName + ' is paused and will carry on running.' : 'Exit NEXUS?', 'Exit', () => api.exitApp()), 'danger');
+  modalEl.append(mkEl('div', '', 'Settings'), menu, mkEl('div', 'mhint', 'A SELECT   \u00B7   B CLOSE' + (st.version ? '   \u00B7   NEXUS PC v' + st.version : '')));
+  document.body.append(modalEl); menu.firstChild.focus();
+}
+const hr = m => m.append(document.createElement('hr'));
+
 // ---- Theme picker: arrows preview a theme, A keeps it, B cancels ----
 function openThemes() {
   if (modalEl) return;
@@ -287,7 +322,8 @@ addEventListener('focus', () => {
 const syncCursor = () => document.documentElement.classList.toggle('windowed', innerHeight < screen.height - 2);
 addEventListener('resize', syncCursor); syncCursor();
 
-const tick = () => { $('clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+const clock24 = () => { try { return localStorage.getItem('nexus-clock24') === '1'; } catch { return false; } };
+const tick = () => { $('clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: !clock24() }); };
 tick(); setInterval(tick, 30000);
-$('rescan').onclick = load;
+$('gear').onclick = openSettings;
 load();
