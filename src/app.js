@@ -250,7 +250,7 @@ function openAchievements(g, data) {
     r.append(img, t, mkEl('em', '', a.unlocked && a.time ? new Date(a.time * 1000).toLocaleDateString() : ''));
     r.onclick = () => {}; list.append(r);
   });
-  modalEl.append(mkEl('div', '', g.name + ' \u2014 ' + data.unlocked + ' of ' + data.total + ' achievements'), prog, list, mkEl('div', 'mhint', 'UP / DOWN SCROLL   \u00B7   B CLOSE' + (data.account ? '   \u00B7   STEAM ID ' + data.account : '')));
+  modalEl.append(mkEl('div', '', g.name + ' \u2014 ' + data.unlocked + ' of ' + data.total + ' achievements'), prog, list, mkEl('div', 'mhint', 'UP / DOWN SCROLL   \u00B7   B CLOSE' + (data.source ? '   \u00B7   SOURCE: ' + data.source.toUpperCase() : '') + (data.account ? '   \u00B7   STEAM ID ' + data.account : '')));
   document.body.append(modalEl); list.firstChild && list.firstChild.focus();
 }
 
