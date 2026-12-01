@@ -48,6 +48,12 @@ async function steam() {
   return games;
 }
 
+async function steamRoot() {
+  const out = await reg(['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath']);
+  const m = out.match(/SteamPath\s+REG_SZ\s+(.+)/);
+  return path.normalize((m ? m[1] : 'C:\\Program Files (x86)\\Steam').trim());
+}
+
 // Steam account ids (SteamID64) on this PC, most recently used first, from Steam's own login file.
 async function steamUsers() {
   const out = await reg(['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath']);
@@ -174,4 +180,4 @@ async function scanAll(extra = {}) {
   }
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
-module.exports = { scanAll, folderGames, steamUsers };
+module.exports = { scanAll, folderGames, steamUsers, steamRoot };
