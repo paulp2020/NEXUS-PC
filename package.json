@@ -1,7 +1,7 @@
 {
   "name": "nexus-pc",
   "productName": "NEXUS PC",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Couch-friendly, controller-first game launcher for Windows",
   "author": "NEXUS",
   "license": "MIT",
