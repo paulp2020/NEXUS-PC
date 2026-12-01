@@ -48,6 +48,17 @@ async function steam() {
   return games;
 }
 
+// Steam account ids (SteamID64) on this PC, most recently used first, from Steam's own login file.
+async function steamUsers() {
+  const out = await reg(['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath']);
+  const m = out.match(/SteamPath\s+REG_SZ\s+(.+)/);
+  const root = path.normalize((m ? m[1] : 'C:\\Program Files (x86)\\Steam').trim());
+  try {
+    const users = vdf(fs.readFileSync(path.join(root, 'config', 'loginusers.vdf'), 'utf8')).users || {};
+    return Object.keys(users).filter(k => /^\d{15,}$/.test(k)).sort((a, b) => Number((users[b] || {}).MostRecent || 0) - Number((users[a] || {}).MostRecent || 0));
+  } catch { return []; }
+}
+
 async function epic() {
   const dir = path.join(process.env.ProgramData || 'C:\\ProgramData', 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
   const games = [];
@@ -163,4 +174,4 @@ async function scanAll(extra = {}) {
   }
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
-module.exports = { scanAll, folderGames };
+module.exports = { scanAll, folderGames, steamUsers };
