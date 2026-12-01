@@ -196,9 +196,11 @@ function openDetail(g) {
   const reset = btn('Reset image', false, async () => {
     await api.artClear(g.id); g.art = g.origArt; g.customArt = false; detailDirty = true; paint(); change.focus();
   });
+  let achData = null;
+  const ach = btn('Achievements', false, () => openAchievements(g, achData)); ach.hidden = true;
   const hide = btn('Hide game', false, async () => { await api.hideGame(g.id); closeDetail(true); await load(); toast(g.name + ' is hidden. Bring it back from Settings.'); });
   const back = btn('Back', false, () => closeDetail());
-  btns.append(play, change, reset, hide, back);
+  btns.append(play, change, reset, ach, hide, back);
   text.append(chips, mkEl('h1', '', g.name), syn, btns, mkEl('div', 'dhint', 'A SELECT   ·   B BACK'));
   body.append(poster, text); d.append(full, hero, body); document.body.append(d);
   paint(); play.focus();
@@ -210,7 +212,16 @@ function openDetail(g) {
       syn.textContent = decode(info.desc);
       [info.year, info.dev, ...(info.genres || [])].filter(Boolean).forEach(x => chips.append(mkEl('span', '', x)));
     }).catch(() => { if (detailEl === d) syn.textContent = ''; });
-  } else syn.textContent = 'No description for this game yet \u2014 you can still set your own banner with Change image.';
+  }
+  if (g.id.startsWith('steam:')) {
+    api.achievements(g.id).then(r => {
+      if (detailEl !== d || !r) return;
+      if (r.list) { achData = r; ach.textContent = 'Achievements  ' + r.unlocked + '/' + r.total; ach.hidden = false; chips.append(mkEl('span', '', '\u2605 ' + r.unlocked + ' / ' + r.total)); }
+      else if (r.error === 'private') chips.append(mkEl('span', '', 'Achievements hidden: set Game details to Public in Steam privacy'));
+    }).catch(() => {});
+  }
+  if (g.id.startsWith('steam:') || g.steamApp) { /* description handled above */ }
+  else syn.textContent = 'No description for this game yet \u2014 you can still set your own banner with Change image.';
 }
 function closeDetail(quiet) {
   if (!detailEl) return;
@@ -221,6 +232,26 @@ function closeDetail(quiet) {
   const sel = '[data-id="' + CSS.escape(detailId) + '"]';
   const t = (rowId && $(rowId) && $(rowId).querySelector(sel)) || document.querySelector(sel) || (detailPrev && detailPrev.isConnected ? detailPrev : null);
   t && t.focus();
+}
+
+// ---- Achievements list (Steam): unlocked first, newest at the top ----
+function openAchievements(g, data) {
+  if (modalEl || !data) return;
+  const prev = document.activeElement;
+  modalEl = mkEl('div', 'modal ach'); modalEl.cols = 1;
+  modalEl.cancel = () => { modalEl.remove(); modalEl = null; prev && prev.isConnected && prev.focus(); };
+  const prog = mkEl('div', 'prog'), bar = mkEl('i'); bar.style.width = (data.total ? Math.round(100 * data.unlocked / data.total) : 0) + '%'; prog.append(bar);
+  const list = mkEl('div', 'alist');
+  const rows = [...data.list].sort((a, b) => (b.unlocked - a.unlocked) || (b.time - a.time));
+  rows.forEach(a => {
+    const r = mkEl('button', 'arow' + (a.unlocked ? '' : ' locked')), img = mkEl('img'), t = mkEl('div', 'atext');
+    img.src = a.icon || ''; img.alt = '';
+    t.append(mkEl('b', '', decode(a.name)), mkEl('span', '', decode(a.desc) || (a.unlocked ? '' : 'Hidden achievement')));
+    r.append(img, t, mkEl('em', '', a.unlocked && a.time ? new Date(a.time * 1000).toLocaleDateString() : ''));
+    r.onclick = () => {}; list.append(r);
+  });
+  modalEl.append(mkEl('div', '', g.name + ' \u2014 ' + data.unlocked + ' of ' + data.total + ' achievements'), prog, list, mkEl('div', 'mhint', 'UP / DOWN SCROLL   \u00B7   B CLOSE'));
+  document.body.append(modalEl); list.firstChild && list.firstChild.focus();
 }
 
 // Short message at the bottom of the screen
