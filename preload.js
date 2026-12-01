@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('api', {
   addFolder: () => ipcRenderer.invoke('games:addFolder'),
   hideGame: id => ipcRenderer.invoke('games:hide', id),
   unhideAll: () => ipcRenderer.invoke('games:unhideAll'),
+  achievements: id => ipcRenderer.invoke('game:achievements', id),
   launch: id => ipcRenderer.invoke('game:launch', id),
   resume: () => ipcRenderer.invoke('game:resume'),
   quit: () => ipcRenderer.invoke('game:quit'),
