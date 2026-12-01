@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net } = require('electron');
 const path = require('path'), fs = require('fs'), crypto = require('crypto'), { spawn, execFile, execFileSync } = require('child_process');
-const { scanAll, folderGames, steamUsers } = require('./scanner');
+const { scanAll, folderGames, steamUsers, steamRoot } = require('./scanner');
+const { localAchievements } = require('./achievements');
 
 // A fullscreen game sitting over/behind the launcher makes Chromium decide the launcher is "occluded" and stop drawing it,
 // so it keeps receiving input but shows a stale picture. Turn that behaviour off.
@@ -171,6 +172,17 @@ ipcMain.handle('game:achievements', async (e, id) => {
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); if (Date.now() - cached.t < 36e5) return cached.d; } catch {}
   const users = (await steamUsers()).slice(0, 4);
   if (!users.length) return cached ? cached.d : { error: 'nouser' };
+  // 1. Best source: the files the Steam client itself keeps on this PC (works offline, ignores privacy settings).
+  try {
+    const root = await steamRoot();
+    let bestLocal = null;
+    for (const u of users) {
+      const r = localAchievements(root, (BigInt(u) & 0xFFFFFFFFn).toString(), appId);
+      if (r && (!bestLocal || r.unlocked > bestLocal.unlocked)) bestLocal = { ...r, account: u, source: 'local' };
+    }
+    if (bestLocal) { try { fs.writeFileSync(file, JSON.stringify({ t: Date.now(), d: bestLocal })); } catch {} return bestLocal; }
+  } catch {}
+  // 2. Otherwise ask Steam's public profile page (needs Game details set to Public).
   let why = 'none', best = null, dbg = '';
   for (const u of users) { // every Steam account on this PC: use the one that actually has unlocks for this game
     try {
@@ -184,7 +196,7 @@ ipcMain.handle('game:achievements', async (e, id) => {
           icon: (xmlTag(m[2], unlocked ? 'iconClosed' : 'iconOpen') || xmlTag(m[2], 'iconClosed')).replace(/^http:/, 'https:') };
       }).filter(a => a.name);
       if (!list.length) { why = /private/i.test(x) ? 'private' : 'none'; continue; }
-      const out = { total: list.length, unlocked: list.filter(a => a.unlocked).length, list, account: u };
+      const out = { total: list.length, unlocked: list.filter(a => a.unlocked).length, list, account: u, source: 'web' };
       if (!best || out.unlocked > best.unlocked) best = out;
     } catch { why = 'offline'; }
   }
