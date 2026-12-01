@@ -1,6 +1,6 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, net } = require('electron');
 const path = require('path'), fs = require('fs'), crypto = require('crypto'), { spawn, execFile, execFileSync } = require('child_process');
-const { scanAll, folderGames } = require('./scanner');
+const { scanAll, folderGames, steamUsers } = require('./scanner');
 
 // A fullscreen game sitting over/behind the launcher makes Chromium decide the launcher is "occluded" and stop drawing it,
 // so it keeps receiving input but shows a stale picture. Turn that behaviour off.
@@ -160,10 +160,40 @@ ipcMain.handle('power:action', (e, what) => {
 ipcMain.handle('art:clear', (e, id) => { try { fs.unlinkSync(artFile(id)); } catch {} return true; });
 
 // ---- Game info for the game page (Steam only, cached on disk for 30 days) ----
+// ---- Steam achievements (read from your public Steam profile; no sign-in needed) ----
+const unCdata = t => t.replace(/^\s*<!\[CDATA\[|\]\]>\s*$/g, '').trim();
+const xmlTag = (b, t) => { const m = b.match(new RegExp('<' + t + '>([\\s\\S]*?)</' + t + '>')); return m ? unCdata(m[1]) : ''; };
+ipcMain.handle('game:achievements', async (e, id) => {
+  if (!/^steam:\d+$/.test(id)) return { error: 'unsupported' };
+  const appId = id.slice(6), dir = path.join(app.getPath('userData'), 'achievements'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, appId + '.json');
+  let cached = null;
+  try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); if (Date.now() - cached.t < 36e5) return cached.d; } catch {}
+  const users = await steamUsers();
+  if (!users.length) return cached ? cached.d : { error: 'nouser' };
+  let why = 'none';
+  for (const u of users) { // most recently used Steam account first
+    try {
+      const r = await net.fetch(`https://steamcommunity.com/profiles/${u}/stats/${appId}/?xml=1&l=english`, { signal: AbortSignal.timeout(10000) });
+      const x = await r.text();
+      const list = [...x.matchAll(/<achievement\b([^>]*)>([\s\S]*?)<\/achievement>/g)].map(m => {
+        const unlocked = /closed="1"/.test(m[1]);
+        return { name: xmlTag(m[2], 'name'), desc: xmlTag(m[2], 'description'), unlocked, time: Number(xmlTag(m[2], 'unlockTimestamp')) || 0,
+          icon: (xmlTag(m[2], unlocked ? 'iconClosed' : 'iconOpen') || xmlTag(m[2], 'iconClosed')).replace(/^http:/, 'https:') };
+      }).filter(a => a.name);
+      if (!list.length) { why = /private/i.test(x) ? 'private' : 'none'; continue; }
+      const out = { total: list.length, unlocked: list.filter(a => a.unlocked).length, list };
+      try { fs.writeFileSync(file, JSON.stringify({ t: Date.now(), d: out })); } catch {}
+      return out;
+    } catch { why = 'offline'; }
+  }
+  return cached ? cached.d : { error: why };
+});
+
 ipcMain.handle('game:details', async (e, id) => {
-  const gm = cache.get(id), app = /^steam:\d+$/.test(id) ? id.slice(6) : gm && gm.steamApp;
-  if (!app) return null;
-  const m = [null, String(app)];
+  const gm = cache.get(id), appId = /^steam:\d+$/.test(id) ? id.slice(6) : gm && gm.steamApp;
+  if (!appId) return null;
+  const m = [null, String(appId)];
   const dir = path.join(app.getPath('userData'), 'details'); fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, m[1] + '.json');
   let cached = null;
